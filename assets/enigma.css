@@ -388,6 +388,11 @@
   .slot.selected .dot{background:var(--signal); box-shadow:0 0 8px var(--signal);}
   .slot:not(.full):hover{border-color:var(--steel); transform:translateY(-2px);}
   .no-slot{font-size:13.5px; color:var(--fog-dim); border:1px dashed var(--line); padding:20px; text-align:center;}
+  .booking-off p{margin:0 0 16px; color:var(--fog);}
+  .booking-off a, .booking-notice a{color:var(--fog-bright); text-decoration:underline; white-space:nowrap;}
+  .booking-notice{scroll-margin:110px 0 20px; margin-top:20px; padding:14px 16px; border:1px solid var(--signal); background:rgba(200,50,60,.08); color:var(--fog-bright); font-size:14px; line-height:1.6;}
+  .booking-notice[hidden]{display:none;}
+  .booking-notice p{margin:0;}
   .booking-form{display:none; margin-top:30px; border-top:1px solid var(--line); padding-top:28px;}
   .booking-form.show{display:block;}
   label{font-family:var(--font-label); font-size:10.5px; text-transform:uppercase; letter-spacing:.06em; color:var(--fog-dim); display:block; margin-bottom:7px;}
