@@ -1197,16 +1197,23 @@
        indispensable manque : on préfère « indisponible » à un horaire douteux. */
     async function fetchBooking() {
       if (!sb) throw new Error('client Supabase absent');
-      const [rooms, slots, prices, booked, hours] = await withTimeout(Promise.all([
+      const [rooms, slots, prices, booked] = await withTimeout(Promise.all([
         sb.from('rooms').select('id,name,description,duration_minutes,min_players,max_players,has_extreme_mode,extreme_mode_price_xof,extra_player_price_xof,sort_order').eq('is_active', true).order('sort_order'),
         sb.from('time_slots').select('room_id,start_time,days_of_week').eq('is_active', true),
         sb.from('pricing_rules').select('room_id,player_count,price_xof').eq('is_active', true),
-        fetchBooked(),
-        sb.from('business_hours').select('day_of_week,is_closed')
+        fetchBooked()
       ]), LOAD_TIMEOUT);
-      [rooms, slots, booked, hours].forEach(r => { if (r.error || !r.data) throw new Error('lecture impossible'); });
-      if (!rooms.data.length || !slots.data.length || !hours.data.length) throw new Error('salles ou horaires vides');
-      return { rooms: rooms.data, slots: slots.data, prices: prices.data || [], booked: booked.data, hours: hours.data };
+      [rooms, slots, booked].forEach(r => { if (r.error || !r.data) throw new Error('lecture impossible'); });
+      if (!rooms.data.length || !slots.data.length) throw new Error('salles ou horaires vides');
+      return { rooms: rooms.data, slots: slots.data, prices: prices.data || [], booked: booked.data };
+    }
+    /* Jours fermés : le public ne peut pas lire business_hours. Un jour de la semaine
+       (0 = dimanche … 6 = samedi) est donc fermé quand aucun créneau actif, toutes salles
+       confondues, ne l'inclut, ce qui est aussi la règle appliquée par la base à la réservation. */
+    function closedDaysFrom(rooms, slots) {
+      const ids = new Set(rooms.map(r => r.id)), open = new Set();
+      slots.forEach(s => { if (ids.has(s.room_id)) (s.days_of_week || []).forEach(d => open.add(Number(d))); });
+      return new Set([0, 1, 2, 3, 4, 5, 6].filter(d => !open.has(d)));
     }
     /* Remplace les données affichées en gardant la salle, le jour et l'heure choisis
        s'ils existent encore. La salle est retrouvée par son identifiant, car sa clé
@@ -1214,7 +1221,7 @@
     function applyBooking(data) {
       const prevRoomId = ROOMS[state.room] && ROOMS[state.room].id;
       const prevISO = state.days[state.dayIdx] && isoOfDay(state.days[state.dayIdx]);
-      CLOSED_DAYS = new Set(data.hours.filter(h => h.is_closed).map(h => h.day_of_week));
+      CLOSED_DAYS = closedDaysFrom(data.rooms, data.slots);
       state.days = buildDays();
       Object.keys(ROOMS).forEach(k => delete ROOMS[k]);
       if (tabs) $$('.room-tab', tabs).forEach(t => t.remove());
