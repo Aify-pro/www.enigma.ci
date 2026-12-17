@@ -1203,9 +1203,11 @@
         sb.from('pricing_rules').select('room_id,player_count,price_xof').eq('is_active', true),
         fetchBooked()
       ]), LOAD_TIMEOUT);
-      [rooms, slots, booked].forEach(r => { if (r.error || !r.data) throw new Error('lecture impossible'); });
+      [rooms, slots, prices, booked].forEach(r => { if (r.error || !r.data) throw new Error('lecture impossible'); });
       if (!rooms.data.length || !slots.data.length) throw new Error('salles ou horaires vides');
-      return { rooms: rooms.data, slots: slots.data, prices: prices.data || [], booked: booked.data };
+      /* Sans tarifs, le formulaire afficherait un prix vide : on préfère « indisponible ». */
+      if (!prices.data.length) throw new Error('tarifs vides');
+      return { rooms: rooms.data, slots: slots.data, prices: prices.data, booked: booked.data };
     }
     /* Jours fermés : le public ne peut pas lire business_hours. Un jour de la semaine
        (0 = dimanche … 6 = samedi) est donc fermé quand aucun créneau actif, toutes salles
