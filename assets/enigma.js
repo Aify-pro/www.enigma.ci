@@ -21,7 +21,7 @@
   try {
     if (window.supabase && window.ENIGMA_SITE)
       sb = window.supabase.createClient(ENIGMA_SITE.supabaseUrl, ENIGMA_SITE.supabaseAnonKey, { auth: { persistSession: false } });
-  } catch (e) { /* mode démo */ }
+  } catch (e) { /* sb reste null */ }
 
   /* ================= 0. LENIS ================= */
   let lenis = null;
@@ -729,49 +729,56 @@
     const dayPrev = $('#dayPrev'), dayNext = $('#dayNext');
     if (!dayRow || !slotRow || !bookingForm) return;
 
-    const ROOMS = {
-      immortels: { name: "Les Immortels", times: ["14:00","15:30","17:00","18:30","20:00","21:30"], timeDays: null, open: true, min: 2, max: 6, prices: { 2:20000,3:27000,4:32000,5:37500,6:42000 }, extreme: 10000 },
-      salle13:   { name: "Salle 13",      times: ["14:30","16:00","17:30","19:00","20:30","22:00"], timeDays: null, open: true, min: 2, max: 6, prices: { 2:20000,3:27000,4:32000,5:37500,6:42000 }, extreme: 10000 },
-      saw:       { name: "SAW",           times: ["14:00","15:30","17:00","18:30","20:00","21:30"], timeDays: null, open: true, min: 2, max: 6, prices: { 2:20000,3:27000,4:32000,5:37500,6:42000 }, extreme: 10000 }
-    };
+    /* Salles, horaires et jours fermés viennent UNIQUEMENT de Supabase. Aucune
+       valeur de secours ici : sans réponse de la base, on n'affiche aucun créneau
+       (voir showUnavailable), sinon le client croit réserver une heure fictive. */
+    const ROOMS = {};
     const BOOKED = {};
     const DAYS_FR = ['Dim','Lun','Mar','Mer','Jeu','Ven','Sam'];
     const MONTHS_FR = ['Jan','Fév','Mar','Avr','Mai','Juin','Juil','Août','Sep','Oct','Nov','Déc'];
     /* Chaque créneau (par salle) précise désormais lui-même sur quels jours il est
        proposé — géré depuis l'admin (table time_slots.days_of_week, 0=Dim...6=Sam,
-       comme Date.getDay()). room.timeDays === null signifie "pas de restriction"
-       (mode démo hors-ligne, avant chargement Supabase). */
+       comme Date.getDay()). */
     function isTimeAvailableOnDay(room, t, dow) {
-      if (!room.timeDays) return true;
       const days = room.timeDays[t];
       return !!days && days.includes(dow);
     }
-    const state = { room: Object.keys(ROOMS)[0], dayIdx: 0, time: null, days: [] };
-    let CLOSED_DAYS = new Set([1, 2]); // valeur de secours (Lun/Mar) avant chargement Supabase
+    /* status : 'loading' | 'ready' | 'unavailable'. Rien n'est cliquable hors 'ready'. */
+    const state = { status: 'loading', room: null, dayIdx: 0, time: null, days: [], sending: false };
+    let CLOSED_DAYS = new Set();
+    /* Chaque jour est représenté par midi UTC de la date d'Abidjan (UTC+0) : la date
+       affichée (getUTC*) et la date envoyée (isoOfDay) sont donc toujours le même
+       jour, quel que soit le fuseau horaire de l'appareil. */
+    function isoOfDay(d) { return d.toISOString().slice(0, 10); }
     function buildDays() {
-      const out = []; const d = new Date(); let g = 0;
-      while (out.length < 30 && g < 45) { if (!CLOSED_DAYS.has(d.getDay())) out.push(new Date(d)); d.setDate(d.getDate() + 1); g++; }
+      const out = []; const d = new Date(abidjanNow().iso + 'T12:00:00Z'); let g = 0;
+      while (out.length < 30 && g < 45) { if (!CLOSED_DAYS.has(d.getUTCDay())) out.push(new Date(d)); d.setUTCDate(d.getUTCDate() + 1); g++; }
       return out;
     }
-    state.days = buildDays();
+    /* Créneaux proposés pour une salle à une date. */
+    function timesForDate(room, dayDate) {
+      const dow = dayDate.getUTCDay();
+      return room.times.filter(t => isTimeAvailableOnDay(room, t, dow));
+    }
     /* Heure locale d'Abidjan (source unique de vérité pour "maintenant"), afin
        qu'un créneau dont l'heure de début est déjà passée devienne inaccessible
        — quel que soit le fuseau horaire de l'appareil du client. */
     function abidjanNow() {
-      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Abidjan', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(new Date());
+      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Abidjan', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
       const get = t => parts.find(p => p.type === t).value;
       return { iso: `${get('year')}-${get('month')}-${get('day')}`, minutes: (+get('hour')) * 60 + (+get('minute')) };
     }
     function timeToMinutes(t) { const [h, m] = t.split(':').map(Number); return h * 60 + m; }
     /* Un créneau est "passé" dès que son heure de début est atteinte ou dépassée,
-       pour le jour sélectionné s'il s'agit d'aujourd'hui. */
+       ou si la date elle-même est passée (page restée ouverte après minuit). */
     function isSlotPast(dISO, t) {
       const now = abidjanNow();
-      return dISO === now.iso && timeToMinutes(t) <= now.minutes;
+      return dISO < now.iso || (dISO === now.iso && timeToMinutes(t) <= now.minutes);
     }
 
     const bookingIntro = $('#bookingIntro'), confirmBox = $('#confirmBox');
     const summaryLine = $('#summaryLine'), confirmDetail = $('#confirmDetail');
+    const dayNav = dayRow.closest('.day-nav'), dayLabel = dayNav && dayNav.previousElementSibling;
     const steps = $$('#process .process-step'), processLine = $('#processLine');
 
     function setStep(n) {
@@ -780,9 +787,40 @@
       const sx = (n - 1) / (steps.length - 1) + (n === 1 ? .02 : 0);
       hasGsap ? gsap.to(processLine, { scaleX: sx, duration: .8, ease: 'expo.out' }) : (processLine.style.transform = `scaleX(${sx})`);
     }
+    /* — Messages au client — */
+    const notice = document.createElement('div');
+    notice.className = 'booking-notice'; notice.setAttribute('role', 'alert'); notice.hidden = true;
+    bookingForm.parentNode.insertBefore(notice, bookingForm);
+    /* Numéro déjà présent sur la page (pied de page), tenu à jour par les réglages du site. */
+    function phoneLink() {
+      const a = $('a[data-site="phone"]');
+      return a ? `<a href="${esc(a.getAttribute('href'))}" data-site="phone">${esc(a.textContent)}</a>` : '';
+    }
+    function setNotice(text, withPhone) {
+      notice.hidden = !text;
+      notice.innerHTML = text ? `<p>${esc(text)}${withPhone ? ' ' + phoneLink() : ''}</p>` : '';
+      if (text) notice.scrollIntoView({ block: 'nearest' });
+    }
+    function setStatus(status) {
+      state.status = status;
+      const ready = status === 'ready';
+      [dayNav, dayLabel].forEach(el => { if (el) el.style.display = ready ? '' : 'none'; });
+    }
+    function showLoading() {
+      setStatus('loading');
+      slotRow.innerHTML = `<div class="no-slot" style="grid-column:1/-1" role="status">Chargement des créneaux…</div>`;
+    }
+    function showUnavailable() {
+      setStatus('unavailable');
+      state.time = null;
+      if (bookingIntro) bookingIntro.style.display = 'none';
+      slotRow.innerHTML = `<div class="no-slot booking-off" style="grid-column:1/-1" role="alert">
+        <p>Réservation en ligne indisponible pour le moment, appelez-nous : ${phoneLink()}</p>
+        <button type="button" class="btn btn-ghost" id="bookingRetry" data-cursor="hover"><span>Réessayer</span></button></div>`;
+    }
     function renderDays() {
       dayRow.innerHTML = state.days.map((d, i) =>
-        `<button type="button" class="day-pill${i === state.dayIdx ? ' active' : ''}" data-i="${i}" data-cursor="hover"><span class="d">${DAYS_FR[d.getDay()]}</span><span class="n">${d.getDate()}</span><span class="m">${MONTHS_FR[d.getMonth()]}</span></button>`).join('');
+        `<button type="button" class="day-pill${i === state.dayIdx ? ' active' : ''}" data-i="${i}" data-cursor="hover"><span class="d">${DAYS_FR[d.getUTCDay()]}</span><span class="n">${d.getUTCDate()}</span><span class="m">${MONTHS_FR[d.getUTCMonth()]}</span></button>`).join('');
       updateDayArrows();
     }
     function updateDayArrows() {
@@ -798,25 +836,24 @@
     if (window.ResizeObserver) new ResizeObserver(() => updateDayArrows()).observe(dayRow);
     document.addEventListener('enigma:modal-opened', () => requestAnimationFrame(updateDayArrows));
     function renderSlots() {
+      if (state.status !== 'ready') return;
       const room = ROOMS[state.room]; if (!room) return;
       if (!room.open) { slotRow.innerHTML = `<div class="no-slot" style="grid-column:1/-1">Cette salle n'est pas encore ouverte à la réservation.</div>`; return; }
-      const seed = state.dayIdx * 3 + state.room.length;
       const dayDate = state.days[state.dayIdx];
-      const dISO = dayDate.toISOString().slice(0, 10);
-      const dow = dayDate.getDay();
-      const timesForDay = room.times.filter(t => isTimeAvailableOnDay(room, t, dow));
+      const dISO = dayDate ? isoOfDay(dayDate) : '';
+      const timesForDay = dayDate ? timesForDate(room, dayDate) : [];
       if (!timesForDay.length) { slotRow.innerHTML = `<div class="no-slot" style="grid-column:1/-1">Fermé ce jour-là.</div>`; return; }
-      slotRow.innerHTML = timesForDay.map((t, i) => {
-        const full = room.id ? !!BOOKED[`${state.room}|${dISO}|${t}`] : ((i * 7 + seed) % 5 === 0);
+      slotRow.innerHTML = timesForDay.map(t => {
+        const full = !!BOOKED[`${state.room}|${dISO}|${t}`];
         const past = isSlotPast(dISO, t);
         const unavailable = full || past;
         const sel = (state.time === t) ? ' selected' : '';
         const title = past && !full ? ' title="Créneau déjà passé"' : (full ? ' title="Créneau complet"' : '');
-        return `<button type="button" class="slot${unavailable ? ' full' : ''}${sel}" data-time="${t}" data-cursor="hover"${unavailable ? ' disabled aria-disabled="true"' : ''}${title}><span class="dot"></span>${t}</button>`;
+        return `<button type="button" class="slot${unavailable ? ' full' : ''}${sel}" data-time="${esc(t)}" data-cursor="hover"${unavailable ? ' disabled aria-disabled="true"' : ''}${title}><span class="dot"></span>${esc(t)}</button>`;
       }).join('');
       if (hasGsap && !reduce) gsap.from('.slot', { y: 12, opacity: 0, duration: .5, stagger: .045, ease: 'expo.out', clearProps: 'all' });
     }
-    function label() { const d = state.days[state.dayIdx]; return `${ROOMS[state.room].name} — ${DAYS_FR[d.getDay()]}. ${d.getDate()}, ${state.time}`; }
+    function label() { const d = state.days[state.dayIdx]; return `${ROOMS[state.room].name} — ${DAYS_FR[d.getUTCDay()]}. ${d.getUTCDate()} ${MONTHS_FR[d.getUTCMonth()]}, ${state.time}`; }
     /* Génère les options du sélecteur « Nombre de joueurs » à partir des bornes
        min_players / max_players configurées pour la salle dans le backend. */
     function populatePlayers(room) {
@@ -856,8 +893,9 @@
     }
     function show(el) { el.classList.add('show'); if (hasGsap && !reduce) gsap.from(el, { y: 16, opacity: 0, duration: .6, ease: 'expo.out' }); }
     function resetBooking() {
-      state.time = null;
-      if (bookingIntro) bookingIntro.style.display = 'block';
+      state.time = null; setNotice('');
+      if (bookingIntro) bookingIntro.style.display = state.status === 'unavailable' ? 'none' : 'block';
+      if (disclaimerPanel) disclaimerPanel.classList.remove('show');
       bookingForm.classList.remove('show');
       if (confirmBox) confirmBox.classList.remove('show');
       const discField = $('#disclaimerField'); if (discField) discField.classList.remove('err');
@@ -871,13 +909,13 @@
 
     const tabs = $('#roomTabs');
     if (tabs) tabs.addEventListener('click', e => {
-      const tab = e.target.closest('.room-tab'); if (!tab) return;
+      const tab = e.target.closest('.room-tab'); if (!tab || state.sending) return;
       $$('.room-tab').forEach(t => t.classList.remove('active')); tab.classList.add('active');
       state.room = tab.dataset.room; moveInk(); resetBooking();
     });
     dayRow.addEventListener('click', e => {
       if (dayRow.dataset.suppressClick) return;
-      const p = e.target.closest('.day-pill'); if (!p) return;
+      const p = e.target.closest('.day-pill'); if (!p || state.sending) return;
       state.dayIdx = +p.dataset.i;
       $$('.day-pill', dayRow).forEach(el => el.classList.toggle('active', el === p));
       resetBooking();
@@ -911,8 +949,11 @@
       });
     })();
     slotRow.addEventListener('click', e => {
-      const slot = e.target.closest('.slot'); if (!slot || slot.classList.contains('full')) return;
-      state.time = slot.dataset.time;
+      if (e.target.closest('#bookingRetry')) { sb ? loadBooking() : location.reload(); return; }
+      const slot = e.target.closest('.slot');
+      if (!slot || slot.classList.contains('full') || state.status !== 'ready' || state.sending) return;
+      state.time = slot.dataset.time; setNotice('');
+      if (disclaimerPanel) disclaimerPanel.classList.remove('show');
       $$('.slot').forEach(s => s.classList.toggle('selected', s === slot));
       if (summaryLine) summaryLine.textContent = label();
       updatePrice();
@@ -994,12 +1035,77 @@
       });
     })();
 
+    /* — Envoi de la demande — */
+    const LOAD_TIMEOUT = 12000, SEND_TIMEOUT = 25000;
+    /* Créneaux déjà envoyés depuis cette page : 'ok' (confirmé par la base) ou
+       'unknown' (aucune réponse reçue : la demande est peut-être enregistrée). Dans
+       les deux cas on ne renvoie pas, pour ne jamais créer de doublon. */
+    const SENT = new Map();
+    const ASK_OTHER_TIME = 'Choisissez une autre heure dans la liste. Vos informations sont conservées.';
+    const UNKNOWN_MSG = "Nous n'avons pas reçu de réponse : votre réservation n'est pas confirmée, mais la demande est peut-être arrivée. Ne la renvoyez pas, appelez-nous pour vérifier :";
+
+    function withTimeout(promise, ms) {
+      let timer;
+      return Promise.race([
+        Promise.resolve(promise),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); })
+      ]).finally(() => clearTimeout(timer));
+    }
+    function setSending(on) {
+      state.sending = on;
+      if (disclaimerBack) disclaimerBack.disabled = on;
+      if (!disclaimerAccept) return;
+      disclaimerAccept.disabled = on;
+      const span = disclaimerAccept.querySelector('span');
+      if (!span.dataset.label) span.dataset.label = span.textContent;
+      span.textContent = on ? 'Envoi en cours…' : span.dataset.label;
+    }
+    /* Retour au formulaire, saisie intacte, avec l'explication. */
+    function backToForm(text, withPhone) {
+      if (disclaimerPanel) disclaimerPanel.classList.remove('show');
+      if (confirmBox) confirmBox.classList.remove('show');
+      if (bookingIntro) bookingIntro.style.display = 'none';
+      if (!bookingForm.classList.contains('show')) show(bookingForm);
+      if (summaryLine) summaryLine.textContent = state.time ? label() : 'Choisissez une heure';
+      setStep(state.time ? 2 : 1);
+      setNotice(text, withPhone);
+    }
+    /* Le créneau choisi est-il encore proposé et libre, d'après les dernières données ? */
+    function isSelectionOpen() {
+      const room = ROOMS[state.room], day = state.days[state.dayIdx];
+      if (!room || !day || !state.time) return false;
+      const dISO = isoOfDay(day);
+      return timesForDate(room, day).includes(state.time) && !BOOKED[`${state.room}|${dISO}|${state.time}`] && !isSlotPast(dISO, state.time);
+    }
+
     async function submitReservation() {
+      if (state.sending) return;
+      if (!state.time) return backToForm(ASK_OTHER_TIME);
+      setSending(true);
+      try { await sendReservation(); }
+      finally { setSending(false); }
+    }
+    async function sendReservation() {
+      /* 1. Recharger les créneaux juste avant l'envoi. */
+      const wanted = state.time;
+      const check = await refreshBooking();
+      if (check === 'error') return backToForm("Connexion impossible : votre demande n'a pas été envoyée. Réessayez dans un instant ou appelez-nous :", true);
+      if (check === 'gone') return backToForm(`Le créneau de ${wanted} n'est plus disponible. Votre demande n'a pas été envoyée. ${ASK_OTHER_TIME}`);
+
       const room = ROOMS[state.room];
-      if (sb && room.id) {
-        const { error } = await sb.rpc('site_create_reservation', {
+      if (!room || !room.id) return backToForm("Réservation en ligne impossible pour cette salle : votre demande n'a pas été envoyée. Appelez-nous :", true);
+      const dISO = isoOfDay(state.days[state.dayIdx]), key = `${room.id}|${dISO}|${state.time}`, detail = label();
+      if (SENT.has(key)) return SENT.get(key) === 'ok'
+        ? backToForm('Votre demande pour ce créneau est déjà envoyée. Pour la modifier, appelez-nous :', true)
+        : backToForm(UNKNOWN_MSG, true);
+
+      /* 2. Envoi. Seule une réponse positive de la base mène à la confirmation. */
+      SENT.set(key, 'unknown');
+      let res = null;
+      try {
+        res = await withTimeout(sb.rpc('site_create_reservation', {
           p_room_id: room.id,
-          p_session_date: state.days[state.dayIdx].toISOString().slice(0, 10),
+          p_session_date: dISO,
           p_time_slot: state.time,
           p_num_players: +$('#joueurs').value,
           p_game_mode: $('#mode').value,
@@ -1008,24 +1114,41 @@
           p_phone: $('#tel').value.trim(),
           p_email: $('#email').value.trim(),
           p_message: $('#msg').value.trim()
-        });
-        if (error) { alert('Réservation impossible : ' + (error.message || 'erreur')); return false; }
+        }), SEND_TIMEOUT);
+      } catch (e) { /* délai dépassé ou coupure : res reste null */ }
+
+      if (!res || res.error || !(res.status >= 200 && res.status < 300)) {
+        /* Refus certain = la base a répondu (code d'erreur) ou requête rejetée (4xx).
+           Le reste (coupure, délai, passerelle en erreur) est une issue inconnue. */
+        const refused = !!(res && res.error && ((res.status >= 400 && res.status < 500 && res.status !== 408) || (res.status >= 500 && res.error.code)));
+        if (refused) SENT.delete(key);
+        const after = await refreshBooking();
+        if (!refused) return backToForm(UNKNOWN_MSG, true);
+        /* P0001 = message rédigé par notre fonction ; les autres sont techniques. */
+        const why = res.error.code === 'P0001' && res.error.message ? ` (${res.error.message})` : '';
+        if (after === 'gone') return backToForm(`Réservation refusée${why} : ce créneau n'est plus disponible. ${ASK_OTHER_TIME}`);
+        return backToForm(`Réservation refusée${why} : votre demande n'est pas enregistrée. Choisissez une autre heure, réessayez ou appelez-nous :`, true);
       }
-      if (confirmDetail) confirmDetail.textContent = label();
+
+      SENT.set(key, 'ok');
+      setNotice('');
+      if (confirmDetail) confirmDetail.textContent = detail;
       if (disclaimerPanel) disclaimerPanel.classList.remove('show');
+      bookingForm.classList.remove('show');
       if (confirmBox) show(confirmBox);
       if (hasGsap && !reduce) {
         gsap.fromTo('.confirm-box .seal circle', { strokeDashoffset: 1 }, { strokeDashoffset: 0, duration: 1, ease: 'power2.inOut' });
         gsap.fromTo('.confirm-box .seal path', { strokeDashoffset: 1 }, { strokeDashoffset: 0, duration: .6, delay: .7, ease: 'power2.out' });
       } else $$('.confirm-box .seal circle, .confirm-box .seal path').forEach(p => p.style.strokeDashoffset = 0);
       setStep(3);
-      return true;
     }
 
     bookingForm.addEventListener('submit', e => {
       e.preventDefault(); let ok = true;
       fields.forEach(f => { const good = f.test(f.el.value); f.el.classList.remove('err'); void f.el.offsetWidth; f.el.classList.toggle('err', !good); if (!good && ok) { f.el.focus(); ok = false; } });
       if (!ok) return;
+      if (!state.time) { setNotice(ASK_OTHER_TIME); return; }
+      setNotice('');
       /* Formulaire valide : on passe à la lecture obligatoire des CGV avant tout envoi. */
       bookingForm.classList.remove('show');
       if (disclaimerAccept) disclaimerAccept.disabled = true;
@@ -1036,6 +1159,7 @@
       setStep(2);
     });
     if (disclaimerBack) disclaimerBack.addEventListener('click', () => {
+      if (state.sending) return;
       if (disclaimerPanel) disclaimerPanel.classList.remove('show');
       if (!bookingForm.classList.contains('show')) show(bookingForm);
       setStep(1);
@@ -1045,7 +1169,7 @@
     const again = $('#againBtn');
     if (again) again.addEventListener('click', () => { resetBooking(); bookingForm.reset(); });
 
-    renderDays(); populatePlayers(ROOMS[state.room]); renderSlots(); moveInk(); addEventListener('resize', moveInk); updatePrice();
+    moveInk(); addEventListener('resize', moveInk);
 
     /* Vérifie chaque minute si le créneau sélectionné (ou affiché) vient de passer,
        pour désactiver l'affichage sans attendre une action de l'utilisateur ou un
@@ -1053,72 +1177,122 @@
        entre-temps, on le désélectionne pour l'empêcher de valider une réservation
        sur une heure déjà entamée. */
     setInterval(() => {
-      const d = state.days[state.dayIdx]; if (!d) return;
-      const dISO = d.toISOString().slice(0, 10);
-      if (state.time && isSlotPast(dISO, state.time)) state.time = null;
+      const d = state.days[state.dayIdx]; if (!d || state.sending) return;
+      if (state.time && isSlotPast(isoOfDay(d), state.time)) {
+        const past = state.time, filling = bookingForm.classList.contains('show') || (disclaimerPanel && disclaimerPanel.classList.contains('show'));
+        const confirmed = confirmBox && confirmBox.classList.contains('show');
+        state.time = null;
+        if (filling && !confirmed) backToForm(`L'heure de ${past} est passée. ${ASK_OTHER_TIME}`);
+      }
       renderSlots();
     }, 30000);
 
-    /* — chargement Supabase — */
-    (async () => {
-      if (!sb) return;
-      try {
-        const [{ data: rooms, error: e1 }, { data: slots }, { data: prices }, { data: res }, { data: hours }] = await Promise.all([
-          sb.from('rooms').select('id,name,description,duration_minutes,min_players,max_players,has_extreme_mode,extreme_mode_price_xof,extra_player_price_xof,sort_order').eq('is_active', true).order('sort_order'),
-          sb.from('time_slots').select('room_id,start_time,days_of_week').eq('is_active', true),
-          sb.from('pricing_rules').select('room_id,player_count,price_xof').eq('is_active', true),
-          sb.from('public_bookings').select('room_id,session_date,time_slot'),
-          sb.from('business_hours').select('day_of_week,is_closed')
-        ]);
-        if (e1 || !rooms || !rooms.length) return;
-        if (hours && hours.length) {
-          const newClosed = new Set(hours.filter(h => h.is_closed).map(h => h.day_of_week));
-          const changed = newClosed.size !== CLOSED_DAYS.size || [...newClosed].some(d => !CLOSED_DAYS.has(d));
-          CLOSED_DAYS = newClosed;
-          if (changed) { state.days = buildDays(); state.dayIdx = 0; }
+    /* — Chargement Supabase — */
+    const fetchBooked = () => sb.from('public_bookings').select('room_id,session_date,time_slot').gte('session_date', abidjanNow().iso);
+    function setBooked(rows) {
+      Object.keys(BOOKED).forEach(k => delete BOOKED[k]);
+      rows.forEach(b => { const key = Object.keys(ROOMS).find(k => ROOMS[k].id === b.room_id); if (key) BOOKED[`${key}|${b.session_date}|${b.time_slot}`] = true; });
+    }
+    /* Lit tout ce qu'il faut pour proposer un créneau. Lève une erreur si une donnée
+       indispensable manque : on préfère « indisponible » à un horaire douteux. */
+    async function fetchBooking() {
+      if (!sb) throw new Error('client Supabase absent');
+      const [rooms, slots, prices, booked] = await withTimeout(Promise.all([
+        sb.from('rooms').select('id,name,description,duration_minutes,min_players,max_players,has_extreme_mode,extreme_mode_price_xof,extra_player_price_xof,sort_order').eq('is_active', true).order('sort_order'),
+        sb.from('time_slots').select('room_id,start_time,days_of_week').eq('is_active', true),
+        sb.from('pricing_rules').select('room_id,player_count,price_xof').eq('is_active', true),
+        fetchBooked()
+      ]), LOAD_TIMEOUT);
+      [rooms, slots, prices, booked].forEach(r => { if (r.error || !r.data) throw new Error('lecture impossible'); });
+      if (!rooms.data.length || !slots.data.length) throw new Error('salles ou horaires vides');
+      /* Sans tarifs, le formulaire afficherait un prix vide : on préfère « indisponible ». */
+      if (!prices.data.length) throw new Error('tarifs vides');
+      return { rooms: rooms.data, slots: slots.data, prices: prices.data, booked: booked.data };
+    }
+    /* Jours fermés : le public ne peut pas lire business_hours. Un jour de la semaine
+       (0 = dimanche … 6 = samedi) est donc fermé quand aucun créneau actif, toutes salles
+       confondues, ne l'inclut, ce qui est aussi la règle appliquée par la base à la réservation. */
+    function closedDaysFrom(rooms, slots) {
+      const ids = new Set(rooms.map(r => r.id)), open = new Set();
+      slots.forEach(s => { if (ids.has(s.room_id)) (s.days_of_week || []).forEach(d => open.add(Number(d))); });
+      return new Set([0, 1, 2, 3, 4, 5, 6].filter(d => !open.has(d)));
+    }
+    /* Remplace les données affichées en gardant la salle, le jour et l'heure choisis
+       s'ils existent encore. La salle est retrouvée par son identifiant, car sa clé
+       (immortels, salle13…) dépend de l'ordre des salles. */
+    function applyBooking(data) {
+      const prevRoomId = ROOMS[state.room] && ROOMS[state.room].id;
+      const prevISO = state.days[state.dayIdx] && isoOfDay(state.days[state.dayIdx]);
+      CLOSED_DAYS = closedDaysFrom(data.rooms, data.slots);
+      state.days = buildDays();
+      Object.keys(ROOMS).forEach(k => delete ROOMS[k]);
+      if (tabs) $$('.room-tab', tabs).forEach(t => t.remove());
+      data.rooms.forEach((r, i) => {
+        const key = roomKeyFor(r.name, i);
+        const roomSlots = data.slots.filter(s => s.room_id === r.id);
+        ROOMS[key] = {
+          id: r.id, name: r.name, open: true,
+          extreme: r.has_extreme_mode ? r.extreme_mode_price_xof : 0,
+          extraPlayerPrice: r.extra_player_price_xof || 0,
+          min: r.min_players, max: r.max_players, dur: r.duration_minutes,
+          times: roomSlots.map(s => s.start_time).sort(),
+          timeDays: Object.fromEntries(roomSlots.map(s => [s.start_time, s.days_of_week || []])),
+          prices: Object.fromEntries(data.prices.filter(p => p.room_id === r.id).map(p => [p.player_count, p.price_xof]))
+        };
+        if (tabs) {
+          const b = document.createElement('button');
+          b.className = 'room-tab'; b.dataset.room = key; b.dataset.cursor = 'hover'; b.textContent = r.name;
+          tabs.insertBefore(b, $('#tabInk'));
         }
-        Object.keys(ROOMS).forEach(k => delete ROOMS[k]);
-        if (tabs) $$('.room-tab').forEach(t => t.remove());
-        rooms.forEach((r, i) => {
-          const key = roomKeyFor(r.name, i);
-          const roomSlots = (slots || []).filter(s => s.room_id === r.id);
-          ROOMS[key] = {
-            id: r.id, name: r.name, open: true,
-            extreme: r.has_extreme_mode ? r.extreme_mode_price_xof : 0,
-            extraPlayerPrice: r.extra_player_price_xof || 0,
-            min: r.min_players, max: r.max_players, dur: r.duration_minutes,
-            times: roomSlots.map(s => s.start_time).sort(),
-            timeDays: Object.fromEntries(roomSlots.map(s => [s.start_time, s.days_of_week || []])),
-            prices: Object.fromEntries((prices || []).filter(p => p.room_id === r.id).map(p => [p.player_count, p.price_xof]))
-          };
-          if (tabs) {
-            const b = document.createElement('button');
-            b.className = 'room-tab' + (i === 0 ? ' active' : '');
-            b.dataset.room = key; b.dataset.cursor = 'hover'; b.textContent = r.name;
-            tabs.insertBefore(b, $('#tabInk'));
-          }
-        });
-        (res || []).forEach(b => { const key = Object.keys(ROOMS).find(k => ROOMS[k].id === b.room_id); if (key) BOOKED[`${key}|${b.session_date}|${b.time_slot}`] = true; });
-        // salle pré-sélectionnée via #ancre (ex. reservation.html#saw)
-        const want = decodeURIComponent(location.hash.slice(1));
-        state.room = (want && ROOMS[want]) ? want : Object.keys(ROOMS)[0];
-        if (tabs) $$('.room-tab').forEach(t => t.classList.toggle('active', t.dataset.room === state.room));
-        state.time = null;
-        populatePlayers(ROOMS[state.room]); renderDays(); renderSlots(); moveInk(); updatePrice();
+      });
+      setBooked(data.booked);
 
-        // Temps réel : dès qu'une réservation est validée/annulée côté backend, les créneaux du site public se mettent à jour.
-        async function refreshBooked() {
-          const { data: res2 } = await sb.from('public_bookings').select('room_id,session_date,time_slot');
-          Object.keys(BOOKED).forEach(k => delete BOOKED[k]);
-          (res2 || []).forEach(b => { const key = Object.keys(ROOMS).find(k => ROOMS[k].id === b.room_id); if (key) BOOKED[`${key}|${b.session_date}|${b.time_slot}`] = true; });
-          renderSlots();
-        }
+      const sameRoom = prevRoomId && Object.keys(ROOMS).find(k => ROOMS[k].id === prevRoomId);
+      // 1er chargement : onglet déjà cliqué, sinon salle via #ancre (ex. reservation.html#saw)
+      const want = decodeURIComponent(location.hash.slice(1));
+      state.room = sameRoom || (!prevRoomId && [state.room, want].find(k => k && ROOMS[k])) || Object.keys(ROOMS)[0];
+      const idx = state.days.findIndex(d => isoOfDay(d) === prevISO);
+      state.dayIdx = Math.max(0, idx);
+      if ((prevRoomId && !sameRoom) || (prevISO && idx < 0) || !isSelectionOpen()) state.time = null;
+      if (tabs) $$('.room-tab', tabs).forEach(t => t.classList.toggle('active', t.dataset.room === state.room));
+      setStatus('ready');
+      const scroll = dayRow.scrollLeft;
+      populatePlayers(ROOMS[state.room]); renderDays(); renderSlots(); moveInk(); updatePrice();
+      dayRow.scrollLeft = scroll;
+    }
+    /* Avant l'envoi et après un refus : 'ok' (créneau toujours libre), 'gone' ou 'error'. */
+    async function refreshBooking() {
+      try { applyBooking(await fetchBooking()); return state.time ? 'ok' : 'gone'; }
+      catch (e) { console.warn('Créneaux non rechargés', e); return 'error'; }
+    }
+    let subscribed = false, loading = false;
+    async function loadBooking() {
+      if (loading) return;
+      loading = true; showLoading();
+      try {
+        applyBooking(await fetchBooking());
+        if (bookingIntro) bookingIntro.style.display = 'block';
+      } catch (e) { console.warn('Réservation en ligne indisponible', e); showUnavailable(); }
+      loading = false;
+      if (state.status === 'ready' && !subscribed) { subscribed = true; subscribeAvailability(); }
+    }
+    // Temps réel : dès qu'une réservation est validée/annulée côté backend, les créneaux du site public se mettent à jour.
+    function subscribeAvailability() {
+      async function refreshBooked() {
+        try {
+          const { data, error } = await fetchBooked();
+          if (error || !data) return; // on garde l'état connu plutôt que de tout afficher libre
+          setBooked(data); renderSlots();
+        } catch (e) { /* idem */ }
+      }
+      try {
         sb.channel('public-availability')
           .on('postgres_changes', { event: '*', schema: 'public', table: 'reservation_requests' }, refreshBooked)
           .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets' }, refreshBooked)
           .subscribe();
-      } catch (e) { console.warn('Supabase indisponible, mode démo', e); }
-    })();
+      } catch (e) { console.warn('Temps réel indisponible', e); }
+    }
+    loadBooking();
   })();
 
   /* =====================================================================
