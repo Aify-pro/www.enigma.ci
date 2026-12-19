@@ -741,16 +741,29 @@
        proposé — géré depuis l'admin (table time_slots.days_of_week, 0=Dim...6=Sam,
        comme Date.getDay()). room.timeDays === null signifie "pas de restriction"
        (mode démo hors-ligne, avant chargement Supabase). */
-    function isTimeAvailableOnDay(room, t, dow) {
+    /* Ouvertures exceptionnelles (table opened_slots, gérée dans le logiciel
+       de gestion › Réservations) : « salleId|AAAA-MM-JJ » -> Set des heures
+       ouvertes, ou '*' pour toute la journée. Elles permettent d'ouvrir une
+       date précise (ex. un lundi) sans ouvrir tous les lundis. */
+    const OPENED = {};
+    function openedFor(room, dISO) { return room.id ? OPENED[`${room.id}|${dISO}`] : null; }
+    function isTimeAvailableOnDay(room, t, dow, dISO) {
+      const op = dISO ? openedFor(room, dISO) : null;
+      if (op && (op.has('*') || op.has(t))) return true;
+      if (CLOSED_DAYS.has(dow)) return false;
       if (!room.timeDays) return true;
       const days = room.timeDays[t];
       return !!days && days.includes(dow);
     }
     const state = { room: Object.keys(ROOMS)[0], dayIdx: 0, time: null, days: [] };
     let CLOSED_DAYS = new Set([1, 2]); // valeur de secours (Lun/Mar) avant chargement Supabase
+    const OPENED_DATES = new Set();     // dates ouvertes exceptionnellement (au moins une salle)
     function buildDays() {
       const out = []; const d = new Date(); let g = 0;
-      while (out.length < 30 && g < 45) { if (!CLOSED_DAYS.has(d.getDay())) out.push(new Date(d)); d.setDate(d.getDate() + 1); g++; }
+      while (out.length < 30 && g < 45) {
+        if (!CLOSED_DAYS.has(d.getDay()) || OPENED_DATES.has(d.toISOString().slice(0, 10))) out.push(new Date(d));
+        d.setDate(d.getDate() + 1); g++;
+      }
       return out;
     }
     state.days = buildDays();
@@ -804,7 +817,9 @@
       const dayDate = state.days[state.dayIdx];
       const dISO = dayDate.toISOString().slice(0, 10);
       const dow = dayDate.getDay();
-      const timesForDay = room.times.filter(t => isTimeAvailableOnDay(room, t, dow));
+      const op = openedFor(room, dISO);
+      const extraTimes = op && !op.has('*') ? [...op].filter(t => !room.times.includes(t)) : [];
+      const timesForDay = [...room.times, ...extraTimes].sort().filter(t => isTimeAvailableOnDay(room, t, dow, dISO));
       if (!timesForDay.length) { slotRow.innerHTML = `<div class="no-slot" style="grid-column:1/-1">Fermé ce jour-là.</div>`; return; }
       slotRow.innerHTML = timesForDay.map((t, i) => {
         const full = room.id ? !!BOOKED[`${state.room}|${dISO}|${t}`] : ((i * 7 + seed) % 5 === 0);
@@ -1063,13 +1078,20 @@
     (async () => {
       if (!sb) return;
       try {
-        const [{ data: rooms, error: e1 }, { data: slots }, { data: prices }, { data: res }, { data: hours }] = await Promise.all([
+        const [{ data: rooms, error: e1 }, { data: slots }, { data: prices }, { data: res }, { data: hours }, { data: opened }] = await Promise.all([
           sb.from('rooms').select('id,name,description,duration_minutes,min_players,max_players,has_extreme_mode,extreme_mode_price_xof,extra_player_price_xof,sort_order').eq('is_active', true).order('sort_order'),
           sb.from('time_slots').select('room_id,start_time,days_of_week').eq('is_active', true),
           sb.from('pricing_rules').select('room_id,player_count,price_xof').eq('is_active', true),
           sb.from('public_bookings').select('room_id,session_date,time_slot'),
-          sb.from('business_hours').select('day_of_week,is_closed')
+          sb.from('business_hours').select('day_of_week,is_closed'),
+          sb.from('opened_slots').select('room_id,session_date,time_slot').gte('session_date', new Date().toISOString().slice(0, 10))
         ]);
+        /* Si la table n'existe pas encore (mise à jour de la base non appliquée), opened vaut null : rien ne change. */
+        (opened || []).forEach(o => {
+          const k = `${o.room_id}|${o.session_date}`;
+          (OPENED[k] = OPENED[k] || new Set()).add(o.time_slot || '*');
+          OPENED_DATES.add(o.session_date);
+        });
         if (e1 || !rooms || !rooms.length) return;
         if (hours && hours.length) {
           const newClosed = new Set(hours.filter(h => h.is_closed).map(h => h.day_of_week));
@@ -1077,6 +1099,7 @@
           CLOSED_DAYS = newClosed;
           if (changed) { state.days = buildDays(); state.dayIdx = 0; }
         }
+        if (OPENED_DATES.size) { state.days = buildDays(); state.dayIdx = 0; }
         Object.keys(ROOMS).forEach(k => delete ROOMS[k]);
         if (tabs) $$('.room-tab').forEach(t => t.remove());
         rooms.forEach((r, i) => {
